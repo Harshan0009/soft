@@ -3,154 +3,170 @@ import pandas as pd
 from datetime import date
 import os
 
-st.set_page_config(page_title="Payment Reminder Pro", layout="wide")
+st.set_page_config(page_title="Dealer Payment System", layout="wide")
 
-FILE_NAME = "data.xlsx"
+DEALER_FILE = "dealers.xlsx"
+INVOICE_FILE = "invoices.xlsx"
 
-# ---------------- LOAD / SAVE ----------------
-def load_data():
-    if os.path.exists(FILE_NAME):
-        return pd.read_excel(FILE_NAME)
+# ---------------- LOAD/SAVE ----------------
+def load_data(file, columns):
+    if os.path.exists(file):
+        return pd.read_excel(file)
     else:
-        return pd.DataFrame(columns=["Name","Phone","Total","Paid","Due","Due Date","Status"])
+        return pd.DataFrame(columns=columns)
 
-def save_data(df):
-    df.to_excel(FILE_NAME, index=False)
+def save_data(df, file):
+    df.to_excel(file, index=False)
 
-df = load_data()
+# Dealer & Invoice Data
+dealers = load_data(DEALER_FILE, ["Dealer","Phone","Email","Address"])
+invoices = load_data(INVOICE_FILE, [
+    "Dealer","Phone","Bill No","Bill Date","Bill Amount",
+    "Credit Amount","Balance","Due Date","Due Days","Status"
+])
 
-# ---------------- STATUS FUNCTION ----------------
-def get_status(due, due_date):
+# ---------------- CALCULATIONS ----------------
+def calculate(bill_amount, credit, due_date):
     today = date.today()
-    if due <= 0:
-        return "Paid"
-    elif pd.to_datetime(due_date).date() < today:
-        return "Overdue"
+    balance = bill_amount - credit
+    due_days = (today - pd.to_datetime(due_date).date()).days
+
+    if balance <= 0:
+        status = "Paid"
+    elif due_days > 0:
+        status = "Overdue"
     else:
-        return "Pending"
+        status = "Pending"
 
-# ---------------- TITLE ----------------
-st.title("💰 Payment Reminder PRO")
+    return balance, due_days, status
 
-# ---------------- ADD CUSTOMER ----------------
-st.header("➕ Add Customer")
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    name = st.text_input("Customer Name")
-    phone = st.text_input("Phone Number")
-
-with col2:
-    total = st.number_input("Total Amount", min_value=0.0)
-    paid = st.number_input("Paid Amount", min_value=0.0)
-
-with col3:
-    due_date = st.date_input("Due Date")
-
-if st.button("Add Customer"):
-    due = total - paid
-    status = get_status(due, due_date)
-
-    new_row = pd.DataFrame([[name, phone, total, paid, due, due_date, status]],
-                           columns=df.columns)
-
-    df = pd.concat([df, new_row], ignore_index=True)
-    save_data(df)
-    st.success("Customer Added!")
+# ---------------- SIDEBAR ----------------
+menu = st.sidebar.selectbox("Menu", [
+    "Dashboard",
+    "Add Dealer",
+    "Add Invoice",
+    "View Dealers",
+    "View Invoices",
+    "Reminders"
+])
 
 # ---------------- DASHBOARD ----------------
-st.header("📊 Dashboard")
+if menu == "Dashboard":
+    st.title("📊 Dashboard")
 
-if not df.empty:
-    total_due = df["Due"].sum()
-    total_paid = df["Paid"].sum()
-    overdue = df[df["Status"]=="Overdue"]["Due"].sum()
+    if not invoices.empty:
+        total_balance = invoices["Balance"].sum()
+        overdue = invoices[invoices["Status"]=="Overdue"]["Balance"].sum()
+        pending = invoices[invoices["Status"]=="Pending"]["Balance"].sum()
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Total Due", f"₹{total_due:,.0f}")
-    c2.metric("Total Paid", f"₹{total_paid:,.0f}")
-    c3.metric("Overdue", f"₹{overdue:,.0f}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Total Balance", f"₹{total_balance:,.0f}")
+        c2.metric("Overdue", f"₹{overdue:,.0f}")
+        c3.metric("Pending", f"₹{pending:,.0f}")
 
-# ---------------- FILTER ----------------
-st.header("🔍 Filter")
+        st.bar_chart(invoices["Status"].value_counts())
 
-status_filter = st.selectbox("Select Status", ["All","Paid","Pending","Overdue"])
+# ---------------- ADD DEALER ----------------
+elif menu == "Add Dealer":
+    st.title("➕ Add Dealer")
 
-filtered_df = df.copy()
-if status_filter != "All":
-    filtered_df = df[df["Status"] == status_filter]
+    name = st.text_input("Dealer Name")
+    phone = st.text_input("Phone")
+    email = st.text_input("Email")
+    address = st.text_area("Address")
 
-# ---------------- TABLE ----------------
-st.header("📋 Records")
+    if st.button("Save Dealer"):
+        new = pd.DataFrame([[name, phone, email, address]],
+                           columns=dealers.columns)
 
-def highlight(row):
-    if row["Status"] == "Overdue":
-        return ["background-color:#ffcccc"]*len(row)
-    elif row["Status"] == "Pending":
-        return ["background-color:#fff3cd"]*len(row)
-    elif row["Status"] == "Paid":
-        return ["background-color:#ccffcc"]*len(row)
-    return [""]*len(row)
+        dealers = pd.concat([dealers, new], ignore_index=True)
+        save_data(dealers, DEALER_FILE)
 
-st.dataframe(filtered_df.style.apply(highlight, axis=1), use_container_width=True)
+        st.success("Dealer Added!")
 
-# ---------------- EDIT ----------------
-st.header("✏️ Edit Record")
+# ---------------- ADD INVOICE ----------------
+elif menu == "Add Invoice":
+    st.title("➕ Add Invoice")
 
-if not df.empty:
-    index = st.number_input("Row Index", 0, len(df)-1)
+    if dealers.empty:
+        st.warning("Please add dealer first!")
+    else:
+        dealer_name = st.selectbox("Select Dealer", dealers["Dealer"])
 
-    if st.button("Load Record"):
-        row = df.loc[index]
+        dealer_info = dealers[dealers["Dealer"] == dealer_name].iloc[0]
 
-        new_name = st.text_input("Edit Name", row["Name"])
-        new_paid = st.number_input("Edit Paid", value=row["Paid"])
+        col1, col2 = st.columns(2)
 
-        if st.button("Update"):
-            df.at[index,"Name"] = new_name
-            df.at[index,"Paid"] = new_paid
-            df.at[index,"Due"] = df.at[index,"Total"] - new_paid
-            df.at[index,"Status"] = get_status(df.at[index,"Due"], df.at[index,"Due Date"])
-            save_data(df)
-            st.success("Updated!")
+        with col1:
+            bill_no = st.text_input("Bill No")
+            bill_date = st.date_input("Bill Date")
 
-# ---------------- DELETE ----------------
-st.header("❌ Delete")
+        with col2:
+            bill_amount = st.number_input("Bill Amount", min_value=0.0)
+            credit = st.number_input("Credit Amount", min_value=0.0)
+            due_date = st.date_input("Due Date")
 
-if not df.empty:
-    del_index = st.number_input("Delete Index", 0, len(df)-1)
+        if st.button("Save Invoice"):
+            balance, due_days, status = calculate(bill_amount, credit, due_date)
 
-    if st.button("Delete Record"):
-        df = df.drop(del_index).reset_index(drop=True)
-        save_data(df)
-        st.success("Deleted!")
+            new_invoice = pd.DataFrame([[
+                dealer_name,
+                dealer_info["Phone"],
+                bill_no,
+                bill_date,
+                bill_amount,
+                credit,
+                balance,
+                due_date,
+                due_days,
+                status
+            ]], columns=invoices.columns)
 
-# ---------------- CHART ----------------
-st.header("📊 Chart")
+            invoices = pd.concat([invoices, new_invoice], ignore_index=True)
+            save_data(invoices, INVOICE_FILE)
 
-if not df.empty:
-    chart_data = df["Status"].value_counts()
-    st.bar_chart(chart_data)
+            st.success("Invoice Added!")
 
-# ---------------- DOWNLOAD ----------------
-st.header("⬇️ Download")
+# ---------------- VIEW DEALERS ----------------
+elif menu == "View Dealers":
+    st.title("📋 Dealer List")
 
-st.download_button("Download Excel", df.to_excel(index=False), "data.xlsx")
+    st.dataframe(dealers, use_container_width=True)
 
-# ---------------- REMINDER SYSTEM ----------------
-st.header("🔔 Reminder System")
+# ---------------- VIEW INVOICES ----------------
+elif menu == "View Invoices":
+    st.title("📋 Invoice List")
 
-today = date.today()
+    def highlight(row):
+        if row["Status"] == "Overdue":
+            return ["background-color:#ffcccc"]*len(row)
+        elif row["Status"] == "Pending":
+            return ["background-color:#fff3cd"]*len(row)
+        else:
+            return ["background-color:#ccffcc"]*len(row)
 
-if st.button("Check Due Reminders"):
-    due_today = df[pd.to_datetime(df["Due Date"]).dt.date == today]
-    overdue = df[df["Status"]=="Overdue"]
+    st.dataframe(invoices.style.apply(highlight, axis=1), use_container_width=True)
 
-    st.subheader("Due Today")
-    st.write(due_today)
+# ---------------- REMINDERS ----------------
+elif menu == "Reminders":
+    st.title("🔔 Send Reminders")
 
-    st.subheader("Overdue")
-    st.write(overdue)
+    pending = invoices[invoices["Balance"] > 0]
 
-    st.info("👉 Next Step: Connect WhatsApp API to send messages automatically")
+    if st.button("Generate Messages"):
+        for i, row in pending.iterrows():
+            msg = f"""
+Hi {row['Dealer']},
+
+Your pending amount is ₹{row['Balance']}
+Bill No: {row['Bill No']}
+Due Date: {row['Due Date']}
+
+Kindly clear your payment.
+
+Thank you.
+"""
+            st.write(f"📩 {row['Dealer']}")
+            st.code(msg)
+
+    st.info("Next step: WhatsApp API integration")
